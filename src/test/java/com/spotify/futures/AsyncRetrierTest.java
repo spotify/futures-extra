@@ -23,8 +23,12 @@ package com.spotify.futures;
 import com.google.common.base.Predicate;
 import com.google.common.base.Supplier;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 
-import com.spotify.futures.AsyncRetrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 
 import org.jmock.lib.concurrent.DeterministicScheduler;
 import org.junit.Before;
@@ -194,6 +198,65 @@ public class AsyncRetrierTest {
     assertTrue(retry.isDone());
 
     assertEquals("success!!!", getUninterruptibly(retry));
+  }
+
+  @Test
+  public void testScheduleRejectionFailsReturnedFuture() {
+    ScheduledExecutorService shutdownExecutor = Executors.newSingleThreadScheduledExecutor();
+    shutdownExecutor.shutdownNow();
+    AsyncRetrier shutdownRetrier = AsyncRetrier.create(shutdownExecutor);
+
+    SettableFuture<String> attempt = SettableFuture.create();
+    reset(fun);
+    when(fun.get()).thenReturn(attempt);
+
+    ListenableFuture<String> retry = shutdownRetrier.retry(fun, 2, 10, MILLISECONDS);
+    attempt.setException(new RuntimeException("boom"));
+
+    assertTrue(retry.isDone());
+    try {
+      getUninterruptibly(retry);
+      fail();
+    } catch (ExecutionException e) {
+      assertTrue(e.getCause() instanceof RejectedExecutionException);
+    }
+  }
+
+  @Test
+  public void testPredicateExceptionFailsReturnedFuture() {
+    reset(fun);
+    when(fun.get()).thenReturn(immediateFuture("value"));
+
+    ListenableFuture<String> retry = retrier.retry(fun, 1, 0, MILLISECONDS, input -> {
+      throw new IllegalStateException("bad predicate");
+    });
+    executorService.tick(1, MILLISECONDS);
+
+    assertTrue(retry.isDone());
+    try {
+      getUninterruptibly(retry);
+      fail();
+    } catch (ExecutionException e) {
+      assertTrue(e.getCause() instanceof IllegalStateException);
+      assertEquals("bad predicate", e.getCause().getMessage());
+    }
+  }
+
+  @Test
+  public void testSupplierReturnsNullFutureFailsReturnedFuture() {
+    reset(fun);
+    when(fun.get()).thenReturn(null);
+
+    ListenableFuture<String> retry = retrier.retry(fun, 1, 0, MILLISECONDS);
+    executorService.tick(1, MILLISECONDS);
+
+    assertTrue(retry.isDone());
+    try {
+      getUninterruptibly(retry);
+      fail();
+    } catch (ExecutionException e) {
+      assertTrue(e.getCause() instanceof NullPointerException);
+    }
   }
 
   private Predicate<String> successPredicate() {
