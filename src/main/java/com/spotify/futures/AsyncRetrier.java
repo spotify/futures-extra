@@ -93,10 +93,24 @@ public final class AsyncRetrier {
                               final long delay,
                               final TimeUnit timeUnit,
                               final Predicate<T> retryCondition) {
+    if (future.isDone()) {
+      return;
+    }
 
     ListenableFuture<T> codeFuture;
     try {
       codeFuture = code.get();
+      if (codeFuture == null) {
+        handleFailure(
+            future,
+            code,
+            retries,
+            delay,
+            timeUnit,
+            retryCondition,
+            new NullPointerException("Retry supplier returned null future"));
+        return;
+      }
     } catch (Exception e) {
       handleFailure(future, code, retries, delay, timeUnit, retryCondition, e);
       return;
@@ -105,7 +119,14 @@ public final class AsyncRetrier {
     Futures.addCallback(codeFuture, new FutureCallback<T>() {
       @Override
       public void onSuccess(T result) {
-        if (retryCondition.apply(result)) {
+        final boolean passed;
+        try {
+          passed = retryCondition.apply(result);
+        } catch (RuntimeException e) {
+          handleFailure(future, code, retries, delay, timeUnit, retryCondition, e);
+          return;
+        }
+        if (passed) {
           future.set(result);
         } else {
           RuntimeException exception = new RuntimeException("Failed retry condition");
@@ -126,11 +147,18 @@ public final class AsyncRetrier {
                                  final long delay, final TimeUnit timeUnit,
                                  final Predicate<T> retryCondition,
                                  Throwable t) {
+    if (future.isDone()) {
+      return;
+    }
     if (retries > 0) {
-      executorService.schedule(
-          () -> startRetry(future, code, retries - 1, delay, timeUnit, retryCondition),
-          delay,
-          timeUnit);
+      try {
+        executorService.schedule(
+            () -> startRetry(future, code, retries - 1, delay, timeUnit, retryCondition),
+            delay,
+            timeUnit);
+      } catch (Throwable scheduleFailure) {
+        future.setException(scheduleFailure);
+      }
     } else {
       future.setException(t);
     }
